@@ -41,7 +41,7 @@ import {
   generateNonce,
 } from './utils/device'
 import { CDPPage, CdpWriteProxy } from './utils/cdp'
-import { signVodRequest, VodCredentials } from './utils/vod-signer'
+import { signVodRequest, buildCanonicalQueryString, VodCredentials } from './utils/vod-signer'
 import { DmRestClient, DmMessage } from './utils/dm-rest-client'
 
 const BASE_URL = 'https://www.tiktok.com'
@@ -147,6 +147,7 @@ export class TikTokClient {
 
   private getCookieHeader(): string {
     return Object.entries(this.config.cookieJar)
+      .filter(([k]) => k !== 'User-Agent')
       .map(([k, v]) => `${k}=${v}`)
       .join('; ')
   }
@@ -155,9 +156,15 @@ export class TikTokClient {
     const setCookie = res.headers.raw()['set-cookie']
     if (!setCookie) return
     for (const cookie of setCookie) {
-      const match = cookie.match(/^([^=]+)=([^;]+)/)
+      const match = cookie.match(/^([^=]+)=([^;]*)/)
       if (match) {
-        this.config.cookieJar[match[1]] = match[2]
+        const name = match[1].trim()
+        const value = match[2].trim()
+        if (!value || /max-age\s*=\s*0\b/i.test(cookie)) {
+          delete this.config.cookieJar[name]
+        } else {
+          this.config.cookieJar[name] = value
+        }
       }
     }
   }
@@ -214,23 +221,33 @@ export class TikTokClient {
       'Accept-Language': 'en-US,en;q=0.9',
       'Origin': BASE_URL,
       'Referer': BASE_URL + '/',
-      ...options.headers,
     }
     if (!options.formData) {
       headers['Accept'] = 'application/json, text/plain, */*'
-      headers['Content-Type'] = options.body && typeof options.body === 'string'
+      const isJsonBody = typeof options.body === 'string' && /^[\s]*[{[]/.test(options.body)
+      headers['Content-Type'] = typeof options.body === 'string' && !isJsonBody
         ? 'application/x-www-form-urlencoded'
         : 'application/json'
-    } else {
+    }
+    if (options.headers) {
+      Object.assign(headers, options.headers)
+    }
+    if (options.formData) {
       delete headers['Content-Type']
     }
     const cookie = this.getCookieHeader()
     if (cookie) headers['Cookie'] = cookie
 
-    // Add X-Gnarly if not already in URL (skip if options.skipSigning)
+    // Add X-Gnarly if not already in query params (skip if options.skipSigning)
     let finalUrl = url
     if (!options.skipSigning) {
-      if (!url.includes('X-Gnarly') && !this.config.xGnarly) {
+      let hasXGnarly = false
+      try {
+        hasXGnarly = new URL(url).searchParams.has('X-Gnarly')
+      } catch {
+        hasXGnarly = false
+      }
+      if (!hasXGnarly && !this.config.xGnarly) {
         const ua = headers['User-Agent']
         try {
           const parsedUrl = new URL(url)
@@ -244,7 +261,7 @@ export class TikTokClient {
         } catch {
           // X-Gnarly generation failed, proceed without it
         }
-      } else if (this.config.xGnarly && !url.includes('X-Gnarly')) {
+      } else if (this.config.xGnarly && !hasXGnarly) {
         finalUrl = url + (url.includes('?') ? '&' : '?') + 'X-Gnarly=' + encodeURIComponent(this.config.xGnarly)
       }
     }
@@ -844,7 +861,7 @@ export class TikTokClient {
     if (this._ticketGuardKeys) {
       session.ticketGuardKeys = this._ticketGuardKeys
     }
-    fs.writeFileSync(filePath, JSON.stringify(session, null, 2))
+    fs.writeFileSync(filePath, JSON.stringify(session, null, 2), { mode: 0o600 })
   }
 
   loadSession(filePath: string): boolean {
@@ -885,15 +902,16 @@ export class TikTokClient {
   }
 
   logout(): void {
-    delete this.config.cookieJar['sessionid']
-    delete this.config.cookieJar['sid_tt']
-    delete this.config.cookieJar['sessionid_ss']
-    delete this.config.cookieJar['csrfToken']
+    for (const k of ['sessionid', 'sid_tt', 'sessionid_ss', 'csrfToken', 'tt_csrf_token', 'uid_tt', 'uid', 'msToken']) {
+      delete this.config.cookieJar[k]
+    }
+    this.config.msToken = ''
     this._isLoggedIn = false
     this._currentUser = null
     this._dmRestClient = null
     this._commentCsrfToken = ''
     this._ticketGuardKeys = null
+    this._videoDetailCache?.clear?.()
     this.stopMessageListener()
     this.commonParams.user_is_login = 'false'
   }
@@ -1552,7 +1570,7 @@ export class TikTokClient {
       .join('; ')
     if (cookieStr) extraHeaders['Cookie'] = cookieStr
     const { headers } = signVodRequest(method, path, query, auth, body || '', extraHeaders)
-    const qs = Object.keys(query).sort().map(k => k + '=' + encodeURIComponent(query[k])).join('&')
+    const qs = buildCanonicalQueryString(query)
     const fullUrl = 'https://www.tiktok.com' + path + '?' + qs
 
     const opts: any = { method, headers }
@@ -2375,9 +2393,13 @@ export class TikTokClient {
       cursor,
     })
     const raw = await this.request<any>(url)
-    this._cacheVideoAuthors(raw.itemList || [])
+    if (!raw || typeof raw !== 'object') {
+      return { items: [], cursor: 0, hasMore: false }
+    }
+    const items = Array.isArray(raw.itemList) ? raw.itemList : []
+    this._cacheVideoAuthors(items)
     return {
-      items: (raw.itemList || []).map(mapVideoItem),
+      items: items.map(mapVideoItem),
       cursor: Number(raw.cursor || 0),
       hasMore: raw.hasMore ?? false,
     }
@@ -2396,13 +2418,20 @@ export class TikTokClient {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), this.config.timeout)
     try {
+      const dlHeaders: Record<string, string> = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36',
+        'Referer': BASE_URL + '/',
+      }
+      try {
+        const host = new URL(url).hostname.toLowerCase()
+        if (host.endsWith('.tiktok.com') || host === 'tiktok.com' || host.endsWith('.tiktokcdn.com') || host.endsWith('.tiktokcdn-us.com')) {
+          const cookie = this.getCookieHeader()
+          if (cookie) dlHeaders['Cookie'] = cookie
+        }
+      } catch {}
       const res = await fetch(url, {
         signal: controller.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36',
-          'Referer': BASE_URL + '/',
-          'Cookie': this.getCookieHeader(),
-        },
+        headers: dlHeaders,
       })
       if (!res.ok) throw new Error(`Download failed with status ${res.status}`)
       const buffer = await res.buffer()
@@ -2431,9 +2460,10 @@ export class TikTokClient {
     if (!playUrl || playUrl.includes('watermark')) {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), this.config.timeout)
+      const authorHandle = encodeURIComponent(detail.author?.uniqueId || 'tiktok')
       try {
         const res = await fetch(
-          `https://www.tikwm.com/api/?url=${encodeURIComponent(`https://www.tiktok.com/@tiktok/video/${encodeURIComponent(videoId)}`)}`,
+          `https://www.tikwm.com/api/?url=${encodeURIComponent(`https://www.tiktok.com/@${authorHandle}/video/${encodeURIComponent(videoId)}`)}`,
           { signal: controller.signal }
         )
         if (res.ok) {
@@ -2737,7 +2767,10 @@ function buildPostText(
   if (hashtags && hashtags.length > 0) {
     const tags = hashtags
       .map(t => (t.startsWith('#') ? t : `#${t}`))
-      .filter(t => !text.includes(t))
+      .filter(t => {
+        const escaped = t.slice(1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        return !new RegExp(`#${escaped}(?![\\w\\u0080-\\uFFFF])`).test(text)
+      })
     if (tags.length > 0) {
       text = text ? `${text} ${tags.join(' ')}` : tags.join(' ')
     }
@@ -2765,16 +2798,16 @@ function buildTextExtra(
   }
 
   for (const tag of tagSet) {
-    const formatted = `#${tag}`
-    let pos = 0
-    while ((pos = text.indexOf(formatted, pos)) !== -1) {
+    const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`#${escaped}(?![\\w\\u0080-\\uFFFF])`, 'g')
+    let m: RegExpExecArray | null
+    while ((m = re.exec(text)) !== null) {
       extra.push({
-        start: pos,
-        end: pos + formatted.length,
+        start: m.index,
+        end: m.index + m[0].length,
         hashtag_name: tag,
         type: 1,
       })
-      pos += formatted.length
     }
   }
 
@@ -2798,18 +2831,18 @@ function buildTextExtra(
   }
 
   for (const [uname, meta] of mentionMap.entries()) {
-    const formatted = `@${uname}`
-    let pos = 0
-    while ((pos = text.indexOf(formatted, pos)) !== -1) {
+    const escaped = uname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`@${escaped}(?![\\w.-])`, 'g')
+    let m: RegExpExecArray | null
+    while ((m = re.exec(text)) !== null) {
       extra.push({
-        start: pos,
-        end: pos + formatted.length,
+        start: m.index,
+        end: m.index + m[0].length,
         user_name: uname,
         user_id: meta.userId || '',
         sec_uid: meta.secUid || '',
         type: 0,
       })
-      pos += formatted.length
     }
   }
 

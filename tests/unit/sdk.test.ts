@@ -73,9 +73,41 @@ describe('TikTok SDK & Utils', () => {
   })
 
   it('DmRestClient.parseInitPayload skips wire types 1 and 5', () => {
-    const dm = new DmRestClient({ cookies: {} })
+    const dm = new DmRestClient({ cookies: {}, deviceId: 'dev1', uid: 'u1' })
     // field 1 (wire 2, len 7): field 1 (wire 5, 4 bytes) + field 3 (wire 0, varint 42)
     const buf = Buffer.from([0x0a, 0x07, 0x0d, 0x01, 0x02, 0x03, 0x04, 0x18, 0x2a])
     expect((dm as any).parseInitPayload(buf)).toBe(42n)
+  })
+
+  it('round 2: encodeEntry varint, cookie clear/filter, getFollowingFeed null, logout clear', async () => {
+    const dm = new DmRestClient({ cookies: {}, deviceId: 'dev1', uid: 'u1' })
+    const entry = (dm as any).encodeEntry(0, 0n, 200, 8) as Buffer
+    // 200 encoded as varint is [0xc8, 0x01]
+    expect(entry.includes(Buffer.from([0x18, 0xc8, 0x01]))).toBe(true)
+
+    const c = new TikTokClient({
+      cookieJar: { 'User-Agent': 'CustomUA', sessionid: 'alive', tt_csrf_token: 't', uid: '1', msToken: 'm' },
+      msToken: 'cfg_m',
+      xBogus: 'stub',
+      xGnarly: 'stub',
+    })
+    expect((c as any).getCookieHeader()).not.toContain('User-Agent=')
+
+    ;(c as any).setCookiesFromResponse({
+      headers: { raw: () => ({ 'set-cookie': ['sessionid=; Max-Age=0'] }) },
+    })
+    expect((c as any).config.cookieJar.sessionid).toBeUndefined()
+
+    c.logout()
+    expect((c as any).config.cookieJar.tt_csrf_token).toBeUndefined()
+    expect((c as any).config.msToken).toBe('')
+
+    vi.spyOn(c as any, 'request').mockResolvedValue(null)
+    expect(await c.getFollowingFeed()).toEqual({ items: [], cursor: 0, hasMore: false })
+
+    // Signer JSON POST Content-Type detection
+    const s = new Signer()
+    const signed = s.signUrl('https://www.tiktok.com/api/post/', 'POST', '{"hello":"world"}')
+    expect(signed.headers['Content-Type']).toBe('application/json')
   })
 })

@@ -123,9 +123,11 @@ export class Signer {
     }
     cleanParams.set('X-Bogus', xBogusVal)
 
-    // Generate X-Gnarly
+    // Generate X-Gnarly (matches TikTokClient.request: exclude X-Bogus)
+    const paramsForGnarly = new URLSearchParams(cleanParams)
+    paramsForGnarly.delete('X-Bogus')
     this.counters.totalFetchRequests!++
-    const xGnarlyVal = encodeXGnarly(cleanParams.toString(), body || '', this.userAgent, this.counters)
+    const xGnarlyVal = encodeXGnarly(paramsForGnarly.toString(), body || '', this.userAgent, this.counters)
     this.counters.interceptedFetchRequests!++
     cleanParams.set('X-Gnarly', xGnarlyVal)
 
@@ -143,7 +145,10 @@ export class Signer {
       headers['tt-csrf-token'] = this.csrfToken
     }
     if (body && method !== 'GET') {
-      headers['Content-Type'] = 'application/x-www-form-urlencoded'
+      const trimmed = body.trim()
+      headers['Content-Type'] = trimmed.startsWith('{') || trimmed.startsWith('[')
+        ? 'application/json'
+        : 'application/x-www-form-urlencoded'
     }
 
     return {

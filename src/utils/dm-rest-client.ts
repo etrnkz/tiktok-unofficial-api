@@ -356,7 +356,8 @@ export class DmRestClient {
     try {
       const decoded = this.Response!.decode(raw) as any
       const sendResp = decoded?.body?.sendMessageBody
-      if (decoded.statusCode === 0 || decoded.errorDesc === 'OK') {
+      const ok = decoded.statusCode === 0 && (sendResp ? sendResp.status === 0 || sendResp.status === undefined : decoded.errorDesc === 'OK')
+      if (ok) {
         return {
           success: true,
           messageId: String(sendResp?.serverMessageId || ''),
@@ -389,18 +390,29 @@ export class DmRestClient {
 
   private encodeEntry(type: number, cursor: bigint, limit: number, unk4: number): Buffer {
     const inner = Buffer.concat([
-      Buffer.from([0x08, type]),
-      Buffer.from([0x10, ...(cursor > 0n ? this.encodeVarint(cursor) : [0x00])]),
-      Buffer.from([0x18, limit]),
-      Buffer.from([0x20, unk4]),
+      Buffer.from([0x08]),
+      this.encodeVarint(BigInt(type)),
+      Buffer.from([0x10]),
+      cursor > 0n ? this.encodeVarint(cursor) : Buffer.from([0x00]),
+      Buffer.from([0x18]),
+      this.encodeVarint(BigInt(limit)),
+      Buffer.from([0x20]),
+      this.encodeVarint(BigInt(unk4)),
     ])
-    return Buffer.concat([Buffer.from([0x0a, inner.length]), inner])
+    return Buffer.concat([Buffer.from([0x0a]), this.encodeVarint(BigInt(inner.length)), inner])
   }
 
   private buildParams(): any[] {
     const params: any[] = CAPTURED_PARAMS.map(([k, v]) => ({ key: k, value: v }))
-    const deviceIdx = params.findIndex((p: any) => p.key === 'device_id')
-    if (deviceIdx >= 0) (params[deviceIdx] as any).value = this.config.deviceId
+    const set = (k: string, v: string) => {
+      const idx = params.findIndex((p: any) => p.key === k)
+      if (idx >= 0) params[idx].value = v
+    }
+    set('device_id', this.config.deviceId)
+    if ((this.config as any).region) {
+      set('region', (this.config as any).region)
+      set('priority_region', (this.config as any).region)
+    }
     return params
   }
 

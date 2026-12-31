@@ -23,11 +23,11 @@ function formatDateTime(date: Date): string {
   return date.toISOString().replace(/[:\-]/g, '').slice(0, 15) + 'Z'
 }
 
-function awsEncode(str: string): string {
+export function awsEncode(str: string): string {
   return encodeURIComponent(str).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
 }
 
-function buildCanonicalQueryString(params: Record<string, string>): string {
+export function buildCanonicalQueryString(params: Record<string, string>): string {
   return Object.keys(params).sort().map(k => awsEncode(k) + '=' + awsEncode(params[k])).join('&')
 }
 
