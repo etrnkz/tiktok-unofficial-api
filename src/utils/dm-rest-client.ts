@@ -422,16 +422,23 @@ export class DmRestClient {
       if (!itag) break
       const ifield = Number(itag.value >> 3n)
       ipos += itag.bytes
-      if ((itag.value & 0x07n) === 0n) {
+      const wt = itag.value & 0x07n
+      if (wt === 0n) {
         const v = this.decodeVarint(inner, ipos)
         if (!v) break
         ipos += v.bytes
         if (ifield === 3) return v.value
-      } else {
+      } else if (wt === 1n) {
+        ipos += 8
+      } else if (wt === 5n) {
+        ipos += 4
+      } else if (wt === 2n) {
         const l = this.decodeVarint(inner, ipos)
         if (!l) break
         ipos += l.bytes
         ipos += Number(l.value)
+      } else {
+        break
       }
     }
     return null
@@ -455,10 +462,15 @@ export class DmRestClient {
       if (!itag) break
       const ifield = Number(itag.value >> 3n)
       ipos += itag.bytes
-      if ((itag.value & 0x07n) !== 2n) {
-        if ((itag.value & 0x07n) === 0n) {
+      const wt = itag.value & 0x07n
+      if (wt !== 2n) {
+        if (wt === 0n) {
           const v = this.decodeVarint(inner, ipos)
           if (!v) break; ipos += v.bytes
+        } else if (wt === 1n) {
+          ipos += 8
+        } else if (wt === 5n) {
+          ipos += 4
         } else { break }
         continue
       }
@@ -482,15 +494,22 @@ export class DmRestClient {
       if (!tag) break
       const field = Number(tag.value >> 3n)
       pos += tag.bytes
-      if ((tag.value & 0x07n) === 0n) {
+      const wt = tag.value & 0x07n
+      if (wt === 0n) {
         const v = this.decodeVarint(buf, pos)
         if (!v) break; pos += v.bytes
         if (field === 1) type = Number(v.value)
         else if (field === 5) cursor = v.value
         else if (field === 6) interval = Number(v.value)
-      } else {
+      } else if (wt === 1n) {
+        pos += 8
+      } else if (wt === 5n) {
+        pos += 4
+      } else if (wt === 2n) {
         const l = this.decodeVarint(buf, pos)
         if (!l) break; pos += l.bytes; pos += Number(l.value)
+      } else {
+        break
       }
     }
     if (type < 0) return null
@@ -505,7 +524,7 @@ export class DmRestClient {
         .map(([k, v]) => `${k}=${v}`)
         .join('; ')
       const req = https.request({
-        hostname: DOMAIN, path: endpointPath, method: 'POST',
+        hostname: DOMAIN, path: endpointPath, method: 'POST', timeout: 15000,
         headers: {
           'Content-Type': 'application/x-protobuf',
           'Content-Length': body.length,
@@ -516,10 +535,16 @@ export class DmRestClient {
           'Cookie': cookieStr,
         },
       }, (res) => {
+        if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume()
+          resolve(null)
+          return
+        }
         const chunks: Buffer[] = []
         res.on('data', (c: Buffer) => chunks.push(c))
         res.on('end', () => resolve(Buffer.concat(chunks)))
       })
+      req.on('timeout', () => { req.destroy(); resolve(null) })
       req.on('error', () => resolve(null))
       req.end(body)
     })

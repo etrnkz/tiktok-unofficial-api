@@ -99,35 +99,37 @@ export class Signer {
 
   signUrl(rawUrl: string, method: string = 'GET', body?: string): SignedRequest {
     const parsed = new url.URL(rawUrl)
-    let queryString = parsed.search.replace(/^\?/, '')
+    const cleanParams = new URLSearchParams(parsed.search)
+    cleanParams.delete('msToken')
+    cleanParams.delete('X-Gnarly')
+    cleanParams.delete('X-Bogus')
+
+    const msToken = this.sessionCookies['msToken'] || ''
+    if (msToken) {
+      cleanParams.set('msToken', msToken)
+    }
+
+    const baseQs = cleanParams.toString()
 
     // Generate X-Bogus
     let xBogusVal: string = ''
     try {
-      // Try frontierSign (VM-based)
       const frontierSign = require('../../frontierSign')
-      xBogusVal = frontierSign(queryString)['X-Bogus']
+      xBogusVal = frontierSign(baseQs)['X-Bogus']
     } catch {
-      // Fallback to npm xbogus
       const xbogus = require('xbogus')
-      xBogusVal = xbogus(rawUrl, this.userAgent)
+      const baseUrlForSign = `${parsed.protocol}//${parsed.host}${parsed.pathname}${baseQs ? '?' + baseQs : ''}`
+      xBogusVal = xbogus(baseUrlForSign, this.userAgent)
     }
-    const separator = queryString ? '&' : ''
-    queryString += `${separator}X-Bogus=${encodeURIComponent(xBogusVal)}`
-    queryString = queryString.replace(/msToken=[^&]*&?/, '').replace(/X-Gnarly=[^&]*&?/, '')
-
-    // msToken
-    const msToken = this.sessionCookies['msToken'] || ''
-    if (msToken) {
-      queryString += `&msToken=${encodeURIComponent(msToken)}`
-    }
+    cleanParams.set('X-Bogus', xBogusVal)
 
     // Generate X-Gnarly
     this.counters.totalFetchRequests!++
-    const xGnarlyVal = encodeXGnarly(queryString, body || '', this.userAgent, this.counters)
+    const xGnarlyVal = encodeXGnarly(cleanParams.toString(), body || '', this.userAgent, this.counters)
     this.counters.interceptedFetchRequests!++
+    cleanParams.set('X-Gnarly', xGnarlyVal)
 
-    const signedUrl = `https://${parsed.host}${parsed.pathname}?${queryString}&X-Gnarly=${encodeURIComponent(xGnarlyVal)}`
+    const signedUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname}?${cleanParams.toString()}`
 
     // Build headers
     const headers: Record<string, string> = {

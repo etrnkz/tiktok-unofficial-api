@@ -24,4 +24,5 @@ export {
 
 export { generateDeviceId, generateOdinId, generateMsToken, generateXBogus, generateXGnarly, fetchMsToken } from './utils/device'
 export { extractSession, loginWithBrowser, saveBrowserSession, loadBrowserSession } from './utils/browser'
-export { DmRestClient, DmConversation, DmMessage } from './utils/dm-rest-client'
+export { DmRestClient } from './utils/dm-rest-client'
+export type { DmConversation, DmMessage } from './utils/dm-rest-client'

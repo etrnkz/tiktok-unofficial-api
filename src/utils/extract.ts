@@ -16,15 +16,19 @@ export async function extractVideoDetail(videoId: string, options?: { username?:
   }
   if (cookieStr) headers['Cookie'] = cookieStr
 
+  const safeVideoId = encodeURIComponent(String(videoId))
   const urls: string[] = []
   if (options?.username) {
-    urls.push(`https://www.tiktok.com/@${options.username}/video/${videoId}`)
+    urls.push(`https://www.tiktok.com/@${encodeURIComponent(options.username)}/video/${safeVideoId}`)
   }
-  urls.push(`https://www.tiktok.com/video/${videoId}`)
+  urls.push(`https://www.tiktok.com/video/${safeVideoId}`)
 
   for (const url of urls) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 15000)
     try {
-      const res = await fetch(url, { headers })
+      const res = await fetch(url, { headers, signal: controller.signal })
+      if (!res.ok) continue
       const html = await res.text()
       const match = html.match(/<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/)
       if (match) {
@@ -35,7 +39,9 @@ export async function extractVideoDetail(videoId: string, options?: { username?:
           return videoDetail.itemInfo.itemStruct
         }
       }
-    } catch { }
+    } catch { } finally {
+      clearTimeout(timer)
+    }
   }
 
   return null

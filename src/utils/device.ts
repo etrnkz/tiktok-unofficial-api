@@ -1,30 +1,32 @@
+import * as crypto from 'crypto'
+
 const possibleCharacters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 
 function randomString(length: number): string {
   let result = ''
   for (let i = 0; i < length; i++) {
-    result += possibleCharacters.charAt(Math.floor(Math.random() * possibleCharacters.length))
+    result += possibleCharacters.charAt(crypto.randomInt(possibleCharacters.length))
   }
   return result
 }
 
 export function generateDeviceId(): string {
-  return randomString(19) + (Math.floor(Math.random() * 9) + 1)
+  return randomString(19) + (crypto.randomInt(9) + 1)
 }
 
 export function generateOdinId(): string {
-  return randomString(16) + (Math.floor(Math.random() * 9) + 1)
+  return randomString(16) + (crypto.randomInt(9) + 1)
 }
 
 export function generateWebId(): string {
-  return randomString(19) + (Math.floor(Math.random() * 9) + 1)
+  return randomString(19) + (crypto.randomInt(9) + 1)
 }
 
 export function generateMsToken(length = 107): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
   let result = ''
   for (let i = 0; i < length; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length))
+    result += chars.charAt(crypto.randomInt(chars.length))
   }
   return result
 }
@@ -44,15 +46,22 @@ let frontierSignModule: ((params: string) => { 'X-Bogus': string }) | null = nul
 let xbogusFallback: ((url: string, ua: string) => string) | null = null
 
 function ensureSigner(): void {
-  if (frontierSignModule || xbogusFallback) return
-  try {
-    frontierSignModule = require('../../frontierSign')
-  } catch {
+  if (!frontierSignModule) {
+    try {
+      frontierSignModule = require('../../frontierSign')
+    } catch {
+      frontierSignModule = null
+    }
+  }
+  if (!xbogusFallback) {
     try {
       xbogusFallback = require('xbogus')
     } catch {
-      throw new Error('Neither frontierSign module nor xbogus package found')
+      xbogusFallback = null
     }
+  }
+  if (!frontierSignModule && !xbogusFallback) {
+    throw new Error('Neither frontierSign module nor xbogus package found')
   }
 }
 
@@ -63,14 +72,23 @@ export function generateXBogus(params: Record<string, string>, userAgent?: strin
     .join('&')
 
   if (frontierSignModule) {
-    const result = frontierSignModule(qs)
-    return result['X-Bogus']
+    try {
+      const result = frontierSignModule(qs)
+      if (result && typeof result['X-Bogus'] === 'string' && result['X-Bogus']) {
+        return result['X-Bogus']
+      }
+    } catch {
+      // Fall through to xbogus package if runtime VM execution fails
+    }
   }
 
-  // Fallback to npm xbogus
-  const ua = userAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36'
-  const url = `https://www.tiktok.com/api/?${qs}`
-  return xbogusFallback!(url, ua)
+  if (xbogusFallback) {
+    const ua = userAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36'
+    const url = `https://www.tiktok.com/api/?${qs}`
+    return xbogusFallback(url, ua)
+  }
+
+  throw new Error('Failed to generate X-Bogus signature (frontierSign failed and xbogus fallback unavailable)')
 }
 
 /**

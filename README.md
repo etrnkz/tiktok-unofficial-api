@@ -46,7 +46,7 @@ if (conversations.length > 0) {
   // Read chat history
   const { messages } = await client.getMessages(convId);
   for (const m of messages) {
-    console.log(`[${m.senderId}]: ${m.content}`);
+    console.log(`[${m.fromUser?.id ?? 'unknown'}]: ${m.content}`);
   }
 }
 
@@ -58,6 +58,7 @@ await client.uploadVideo('./clip.mp4', {
 });
 
 // 3. Download Clean Video Without Watermark
+// (falls back to third-party tikwm.com API if direct URL is unavailable or watermarked)
 const clean = await client.downloadVideoNoWatermark('7196423999920227333');
 console.log('No-watermark stream:', clean.url);
 

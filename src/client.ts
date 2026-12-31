@@ -85,7 +85,7 @@ export class TikTokClient {
       msToken: config.msToken || '',
       xBogus: config.xBogus || '',
       xGnarly: config.xGnarly || '',
-      cookieJar: config.cookieJar || {},
+      cookieJar: { ...(config.cookieJar || {}) },
       timeout: config.timeout || 30000,
       useTicketGuard: config.useTicketGuard ?? false,
       ticketGuardKeys: config.ticketGuardKeys || null as any,
@@ -244,20 +244,21 @@ export class TikTokClient {
         } catch {
           // X-Gnarly generation failed, proceed without it
         }
-      } else if (this.config.xGnarly) {
+      } else if (this.config.xGnarly && !url.includes('X-Gnarly')) {
         finalUrl = url + (url.includes('?') ? '&' : '?') + 'X-Gnarly=' + encodeURIComponent(this.config.xGnarly)
       }
     }
+    let skipDowngrade = !!options.skipCsrfTokenDowngrade
     const shouldUseGuard = options.useTicketGuard || (options.method === 'POST' && this.config.useTicketGuard)
     if (shouldUseGuard && this._ticketGuardKeys) {
       const path = finalUrl.startsWith('https://www.tiktok.com') ? finalUrl.replace('https://www.tiktok.com', '') : finalUrl
       const pathname = path.includes('?') ? path.split('?')[0] : path
       const ticketHeaders = makeTicketGuardHeaders(pathname, this._ticketGuardKeys)
       Object.assign(headers, ticketHeaders, this._buildCsrfHeader())
-      options.skipCsrfTokenDowngrade = true
+      skipDowngrade = true
     }
 
-    if (options.method === 'POST' && !options.skipCsrfTokenDowngrade) {
+    if (options.method === 'POST' && !skipDowngrade) {
       const csrfToken = this.config.cookieJar['tt_csrf_token'] || ''
       headers['x-secsdk-csrf-token'] = 'DOWNGRADE'
       if (csrfToken) headers['tt-csrf-token'] = csrfToken
@@ -852,10 +853,19 @@ export class TikTokClient {
       const session = JSON.parse(fs.readFileSync(filePath, 'utf-8'))
       if (session.cookies) {
         this.config.cookieJar = { ...session.cookies }
-        if (session.deviceId) this.config.deviceId = session.deviceId
-        if (session.odinId) this.config.odinId = session.odinId
+        if (session.deviceId) {
+          this.config.deviceId = session.deviceId
+          this.commonParams.device_id = session.deviceId
+        }
+        if (session.odinId) {
+          this.config.odinId = session.odinId
+          this.commonParams.odinId = session.odinId
+        }
         if (session.msToken) this.config.msToken = session.msToken
-        if (session.region) this.config.region = session.region
+        if (session.region) {
+          this.config.region = session.region
+          this.commonParams.region = session.region
+        }
         if (session.ticketGuardKeys) {
           this._ticketGuardKeys = session.ticketGuardKeys
         }
@@ -881,6 +891,10 @@ export class TikTokClient {
     delete this.config.cookieJar['csrfToken']
     this._isLoggedIn = false
     this._currentUser = null
+    this._dmRestClient = null
+    this._commentCsrfToken = ''
+    this._ticketGuardKeys = null
+    this.stopMessageListener()
     this.commonParams.user_is_login = 'false'
   }
 
@@ -891,7 +905,7 @@ export class TikTokClient {
       headers: { 'Accept': 'application/json, text/plain, */*' },
       skipSigning: true,
     })
-    if (raw?.data) {
+    if (raw?.data && (raw.data.user_id || raw.data.username || raw.data.screen_name)) {
       const d = raw.data
       this._currentUser = {
         user: {
@@ -945,9 +959,6 @@ export class TikTokClient {
   async unlike(videoId: string): Promise<TikTokActionResponse> {
     if (this._proxy?.unlike) {
       return this._proxy.unlike(videoId)
-    }
-    if (this._proxy?.like) {
-      return this._proxy.like(videoId)
     }
     const verifyFp = this.config.cookieJar['s_v_web_id'] || ''
     const extraParams: Record<string, string> = {
@@ -1454,10 +1465,11 @@ export class TikTokClient {
     })
     try {
       const raw = await this.request<any>(url, { method: 'POST' })
+      const ok = !!raw && typeof raw === 'object' && (raw.status_code === 0 || raw.statusCode === 0)
       return {
-        success: raw?.status_code === 0 || raw?.statusCode === 0 || raw?.status_code === undefined,
-        statusCode: raw?.status_code ?? 0,
-        statusMsg: raw?.status_msg ?? 'view reported',
+        success: ok,
+        statusCode: typeof raw?.status_code === 'number' ? raw.status_code : (typeof raw?.statusCode === 'number' ? raw.statusCode : -1),
+        statusMsg: raw?.status_msg ?? (ok ? 'view reported' : 'unexpected response'),
       }
     } catch (e: any) {
       return { success: false, statusMsg: e.message }
@@ -2329,11 +2341,15 @@ export class TikTokClient {
       ...(cursor ? {} : { is_new_user: 'true' }),
     })
     const raw = await this.request<any>(url)
-    this._cacheVideoAuthors(raw.itemList || raw.items || [])
+    if (!raw || typeof raw !== 'object') {
+      return { items: [], cursor: 0, hasMore: false }
+    }
+    const list = Array.isArray(raw.itemList) ? raw.itemList : (Array.isArray(raw.items) ? raw.items : [])
+    this._cacheVideoAuthors(list)
     return {
-      items: ((raw.itemList || raw.items || []) as any[]).map(mapVideoItem),
+      items: list.map(mapVideoItem),
       cursor: Number(raw.cursor || raw.extra?.now || 0),
-      hasMore: raw.hasMore ?? true,
+      hasMore: raw.hasMore ?? false,
       preloadSize: raw.preloadSize,
     }
   }
@@ -2413,13 +2429,22 @@ export class TikTokClient {
     } catch {}
 
     if (!playUrl || playUrl.includes('watermark')) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), this.config.timeout)
       try {
-        const res = await fetch(`https://www.tikwm.com/api/?url=https://www.tiktok.com/@tiktok/video/${videoId}`)
-        const data = await res.json()
-        if (data?.data?.play) {
-          playUrl = data.data.play
+        const res = await fetch(
+          `https://www.tikwm.com/api/?url=${encodeURIComponent(`https://www.tiktok.com/@tiktok/video/${encodeURIComponent(videoId)}`)}`,
+          { signal: controller.signal }
+        )
+        if (res.ok) {
+          const data = await res.json()
+          if (data?.data?.play) {
+            playUrl = data.data.play
+          }
         }
-      } catch {}
+      } catch {} finally {
+        clearTimeout(timer)
+      }
     }
 
     return {

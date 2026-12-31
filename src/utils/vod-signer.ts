@@ -23,8 +23,12 @@ function formatDateTime(date: Date): string {
   return date.toISOString().replace(/[:\-]/g, '').slice(0, 15) + 'Z'
 }
 
+function awsEncode(str: string): string {
+  return encodeURIComponent(str).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+}
+
 function buildCanonicalQueryString(params: Record<string, string>): string {
-  return Object.keys(params).sort().map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&')
+  return Object.keys(params).sort().map(k => awsEncode(k) + '=' + awsEncode(params[k])).join('&')
 }
 
 export function signVodRequest(
@@ -43,11 +47,15 @@ export function signVodRequest(
   const algorithm = 'AWS4-HMAC-SHA256'
   const payloadHash = sha256(body)
 
+  const normalizedExtra: Record<string, string> = {}
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    normalizedExtra[k.toLowerCase()] = v
+  }
   const allHeaders: Record<string, string> = {
     'x-amz-date': requestDate,
     'x-amz-security-token': auth.sessionToken,
     'accept': '*/*',
-    ...extraHeaders,
+    ...normalizedExtra,
   }
   if (method === 'POST' && body && !allHeaders['x-amz-content-sha256']) {
     allHeaders['x-amz-content-sha256'] = payloadHash
