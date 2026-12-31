@@ -160,7 +160,11 @@ export class TikTokClient {
       if (match) {
         const name = match[1].trim()
         const value = match[2].trim()
-        if (!value || /max-age\s*=\s*0\b/i.test(cookie)) {
+        const maxAgeMatch = cookie.match(/max-age\s*=\s*(-?\d+)/i)
+        const expiresMatch = cookie.match(/expires\s*=\s*([^;]+)/i)
+        const expiredByMaxAge = maxAgeMatch ? Number(maxAgeMatch[1]) <= 0 : false
+        const expiredByDate = expiresMatch ? Date.parse(expiresMatch[1].trim()) <= Date.now() : false
+        if (!value || expiredByMaxAge || expiredByDate) {
           delete this.config.cookieJar[name]
         } else {
           this.config.cookieJar[name] = value
@@ -199,7 +203,8 @@ export class TikTokClient {
       if (options.formData) {
         delete headers['Content-Type']
       } else if (options.body) {
-        headers['Content-Type'] = typeof options.body === 'string' && !options.body.startsWith('{')
+        const isJsonBody = typeof options.body === 'string' && /^[\s]*[{[]/.test(options.body)
+        headers['Content-Type'] = typeof options.body === 'string' && !isJsonBody
           ? 'application/x-www-form-urlencoded'
           : 'application/json'
       }
@@ -224,10 +229,12 @@ export class TikTokClient {
     }
     if (!options.formData) {
       headers['Accept'] = 'application/json, text/plain, */*'
-      const isJsonBody = typeof options.body === 'string' && /^[\s]*[{[]/.test(options.body)
-      headers['Content-Type'] = typeof options.body === 'string' && !isJsonBody
-        ? 'application/x-www-form-urlencoded'
-        : 'application/json'
+      if (options.body !== undefined) {
+        const isJsonBody = typeof options.body === 'string' && /^[\s]*[{[]/.test(options.body)
+        headers['Content-Type'] = typeof options.body === 'string' && !isJsonBody
+          ? 'application/x-www-form-urlencoded'
+          : 'application/json'
+      }
     }
     if (options.headers) {
       Object.assign(headers, options.headers)
@@ -304,9 +311,11 @@ export class TikTokClient {
   }
 
   async fetchInitialData(username?: string): Promise<Record<string, any>> {
-    const pageUrl = username ? `${BASE_URL}/@${username}` : BASE_URL + '/'
+    const pageUrl = username ? `${BASE_URL}/@${encodeURIComponent(username)}` : BASE_URL + '/'
     const html = await this.request<string>(pageUrl)
-    const match = html.match(/<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/)
+    const match = typeof html === 'string'
+      ? html.match(/<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/)
+      : null
     if (!match) {
       if (!username) return this.fetchInitialData('tiktok')
       throw new Error('TikTok WAF challenge active — use initFromBrowser() or loadSession() to bypass')
@@ -902,7 +911,7 @@ export class TikTokClient {
   }
 
   logout(): void {
-    for (const k of ['sessionid', 'sid_tt', 'sessionid_ss', 'csrfToken', 'tt_csrf_token', 'uid_tt', 'uid', 'msToken']) {
+    for (const k of ['sessionid', 'sid_tt', 'sessionid_ss', 'csrfToken', 'tt_csrf_token', 'csrf_session_id', 's_v_web_id', 'uid_tt', 'uid', 'msToken']) {
       delete this.config.cookieJar[k]
     }
     this.config.msToken = ''
@@ -1398,10 +1407,11 @@ export class TikTokClient {
 
     const url = this.buildUrl('/api/im/message/list/', { conversation_id: conversationId, count: '50', cursor })
     const raw = await this.request<any>(url)
+    const safeRaw = raw && typeof raw === 'object' ? raw : {}
     return {
-      messages: (raw.messages || raw.message_list || []).map((m: any) => mapMessage(m, conversationId)),
-      cursor: Number(raw.cursor || 0),
-      hasMore: raw.hasMore ?? false,
+      messages: (safeRaw.messages || safeRaw.message_list || []).map((m: any) => mapMessage(m, conversationId)),
+      cursor: Number(safeRaw.cursor || 0),
+      hasMore: safeRaw.hasMore ?? false,
     }
   }
 
@@ -1980,11 +1990,12 @@ export class TikTokClient {
   async getNotifications(cursor = ''): Promise<{ notifications: TikTokNotification[]; cursor: number; hasMore: boolean; unreadCount: number }> {
     const url = this.buildUrl('/api/inbox/notice_list/', { cursor, count: '20' })
     const raw = await this.request<any>(url)
+    const safeRaw = raw && typeof raw === 'object' ? raw : {}
     return {
-      notifications: (raw.notifications || raw.notice_list || raw.itemList || []).map(mapNotification),
-      cursor: Number(raw.cursor || 0),
-      hasMore: raw.hasMore ?? false,
-      unreadCount: Number(raw.unread_count || raw.unreadCount || 0),
+      notifications: (safeRaw.notifications || safeRaw.notice_list || safeRaw.itemList || []).map(mapNotification),
+      cursor: Number(safeRaw.cursor || 0),
+      hasMore: safeRaw.hasMore ?? false,
+      unreadCount: Number(safeRaw.unread_count || safeRaw.unreadCount || 0),
     }
   }
 
@@ -1997,11 +2008,12 @@ export class TikTokClient {
   async getInbox(cursor = ''): Promise<{ notifications: TikTokNotification[]; cursor: number; hasMore: boolean; unreadCount: number }> {
     const url = this.buildUrl('/api/inbox/notice_list/', { cursor, count: '30' })
     const raw = await this.request<any>(url)
+    const safeRaw = raw && typeof raw === 'object' ? raw : {}
     return {
-      notifications: (raw.notifications || raw.notice_list || raw.itemList || []).map(mapNotification),
-      cursor: Number(raw.cursor || 0),
-      hasMore: raw.hasMore ?? false,
-      unreadCount: Number(raw.unread_count || raw.unreadCount || 0),
+      notifications: (safeRaw.notifications || safeRaw.notice_list || safeRaw.itemList || []).map(mapNotification),
+      cursor: Number(safeRaw.cursor || 0),
+      hasMore: safeRaw.hasMore ?? false,
+      unreadCount: Number(safeRaw.unread_count || safeRaw.unreadCount || 0),
     }
   }
 
@@ -2015,8 +2027,8 @@ export class TikTokClient {
 
     if (!fromApi) {
       for (let attempt = 0; attempt < 3; attempt++) {
-        const html = await this.request<string>(`${BASE_URL}/@${username}`, { skipSigning: true })
-        if (html.length > 100) {
+        const html = await this.request<string>(`${BASE_URL}/@${encodeURIComponent(username)}`, { skipSigning: true })
+        if (typeof html === 'string' && html.length > 100) {
           const match = html.match(/<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/)
           if (match) {
             try {
@@ -2025,8 +2037,8 @@ export class TikTokClient {
               for (const key of Object.keys(scope)) {
                 const val = scope[key]
                 const userData = val?.user || val?.userInfo?.user || val?.userInfo
-                if (userData?.secUid && userData?.uniqueId === username) {
-                  raw = { user: userData, stats: val?.stats || {} }
+                if (userData?.secUid && typeof userData?.uniqueId === 'string' && userData.uniqueId.toLowerCase() === username.toLowerCase()) {
+                  raw = { user: userData, stats: val?.stats || val?.userInfo?.stats || {} }
                   fromApi = true
                   break
                 }
@@ -2038,7 +2050,7 @@ export class TikTokClient {
         if (attempt < 2) await new Promise(r => setTimeout(r, 2000))
       }
     }
-    return mapUserProfile(raw)
+    return mapUserProfile(raw && typeof raw === 'object' ? raw : {})
   }
 
   async getUserVideos(username: string, cursor = ''): Promise<TikTokFeedResponse> {
@@ -2721,18 +2733,21 @@ function mapMessage(raw: any, conversationId: string): TikTokMessage {
 }
 
 function mapUserProfile(raw: any): TikTokUserProfile {
-  const u = raw.user || raw
+  const safe = raw && typeof raw === 'object' ? raw : {}
+  const info = safe.userInfo && typeof safe.userInfo === 'object' ? safe.userInfo : safe
+  const u = (info.user && typeof info.user === 'object' ? info.user : info) || {}
+  const st = (info.stats && typeof info.stats === 'object' ? info.stats : safe.stats) || {}
   return {
     user: mapUser(u),
     stats: {
-      followingCount: Number(raw.stats?.followingCount || raw.followingCount || u.followingCount || 0),
-      followerCount: Number(raw.stats?.followerCount || raw.followerCount || u.followerCount || raw.fans || 0),
-      heartCount: Number(raw.stats?.heartCount || raw.heartCount || u.heartCount || raw.totalFavorited || 0),
-      videoCount: Number(raw.stats?.videoCount || raw.videoCount || u.videoCount || raw.awemeCount || 0),
-      diggCount: Number(raw.stats?.diggCount || raw.diggCount || u.diggCount || 0),
-      favoriteCount: Number(raw.stats?.favoriteCount || raw.favoriteCount || u.favoriteCount || 0),
+      followingCount: Number(st.followingCount || safe.followingCount || u.followingCount || 0),
+      followerCount: Number(st.followerCount || safe.followerCount || u.followerCount || safe.fans || 0),
+      heartCount: Number(st.heartCount || safe.heartCount || u.heartCount || safe.totalFavorited || 0),
+      videoCount: Number(st.videoCount || safe.videoCount || u.videoCount || safe.awemeCount || 0),
+      diggCount: Number(st.diggCount || safe.diggCount || u.diggCount || 0),
+      favoriteCount: Number(st.favoriteCount || safe.favoriteCount || u.favoriteCount || 0),
     },
-    isUnderAge18: !!raw.isUnderAge18,
+    isUnderAge18: !!safe.isUnderAge18,
   }
 }
 
@@ -2758,7 +2773,10 @@ function buildPostText(
   if (mentions && mentions.length > 0) {
     const mentionTags = mentions
       .map(m => typeof m === 'string' ? (m.startsWith('@') ? m : `@${m}`) : (m.username.startsWith('@') ? m.username : `@${m.username}`))
-      .filter(m => !text.includes(m))
+      .filter(m => {
+        const escaped = m.slice(1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        return !new RegExp(`@${escaped}(?![\\w.-])`).test(text)
+      })
     if (mentionTags.length > 0) {
       text = text ? `${text} ${mentionTags.join(' ')}` : mentionTags.join(' ')
     }

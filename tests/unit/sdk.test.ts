@@ -110,4 +110,44 @@ describe('TikTok SDK & Utils', () => {
     const signed = s.signUrl('https://www.tiktok.com/api/post/', 'POST', '{"hello":"world"}')
     expect(signed.headers['Content-Type']).toBe('application/json')
   })
+
+  it('round 3: userInfo unwrap, cookie expiry, logout cleanup, null guards', async () => {
+    const c = new TikTokClient({
+      cookieJar: { sessionid: 's', csrf_session_id: 'csid', s_v_web_id: 'svw', a: '1', b: '2' },
+      xBogus: 'stub',
+      xGnarly: 'stub',
+    })
+
+    // Negative Max-Age and past Expires delete cookies
+    ;(c as any).setCookiesFromResponse({
+      headers: {
+        raw: () => ({
+          'set-cookie': [
+            'a=1; Max-Age=-1',
+            'b=2; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+          ],
+        }),
+      },
+    })
+    expect((c as any).config.cookieJar.a).toBeUndefined()
+    expect((c as any).config.cookieJar.b).toBeUndefined()
+
+    c.logout()
+    expect((c as any).config.cookieJar.csrf_session_id).toBeUndefined()
+    expect((c as any).config.cookieJar.s_v_web_id).toBeUndefined()
+
+    // getUserProfile unwraps { userInfo: { user, stats } }
+    vi.spyOn(c as any, 'request').mockResolvedValue({
+      userInfo: { user: { id: '42', uniqueId: 'alice', secUid: 'SEC123' }, stats: { followerCount: 999 } },
+    })
+    const prof = await c.getUserProfile('alice')
+    expect(prof.user.id).toBe('42')
+    expect(prof.user.secUid).toBe('SEC123')
+    expect(prof.stats.followerCount).toBe(999)
+
+    // Null responses on getNotifications / getInbox
+    vi.spyOn(c as any, 'request').mockResolvedValue(null)
+    expect((await c.getNotifications()).notifications).toEqual([])
+    expect((await c.getInbox()).notifications).toEqual([])
+  })
 })

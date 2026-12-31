@@ -64,10 +64,11 @@ export class Signer {
     }
 
     const { headers } = await new Promise<{ headers: http.IncomingHttpHeaders }>((resolve, reject) => {
-      const req = https.request(options, (res) => {
+      const req = https.request({ ...options, timeout: 15000 }, (res) => {
         resolve({ headers: res.headers })
         res.resume()
       })
+      req.on('timeout', () => { req.destroy(new Error('CSRF refresh timed out')) })
       req.on('error', reject)
       req.end()
     })

@@ -6,7 +6,10 @@ export async function extractVideoDetail(videoId: string, options?: { username?:
   const fetch = require('node-fetch')
 
   const cookieStr = options?.cookieJar
-    ? Object.entries(options.cookieJar).map(([k, v]) => `${k}=${v}`).join('; ')
+    ? Object.entries(options.cookieJar)
+      .filter(([k]) => k !== 'User-Agent')
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ')
     : ''
 
   const headers: Record<string, string> = {
